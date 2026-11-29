@@ -118,9 +118,12 @@ guarda el firmware junto con los demás ajustes del homebrew, así que se conser
 
 Las puntuaciones se guardan en `/homebrews/cannonball/hiscores*.bin`.
 
-Los estados de Retro-Go funcionan (menú de pausa, apagado y reanudar): un estado es una copia de
-la memoria del juego, así que solo se carga en la misma versión del homebrew y con el mismo
-`outrun.dat`. Un estado de otra versión se rechaza y el juego arranca normal.
+Los estados de Retro-Go funcionan (menú de pausa, apagado y reanudar).
+
+**Un estado solo sirve con el `Cannonball.bin` que lo creó.** Un estado es una copia de la
+memoria del juego, así que al actualizar el homebrew (o regenerar `outrun.dat`) los estados
+antiguos se rechazan y el juego arranca normal: termina tu carrera antes de actualizar. Las
+puntuaciones y los ajustes no se ven afectados.
 
 ## Compilar
 

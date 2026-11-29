@@ -118,9 +118,12 @@ are kept by the firmware with the homebrew's other settings, so they survive res
 
 High scores are saved in `/homebrews/cannonball/hiscores*.bin`.
 
-Retro-Go save states work (pause menu, power-off and resume): a state is a copy of the game's
-memory, so it only loads in the same version of the homebrew, with the same `outrun.dat`. A state
-from another version is refused and the game starts normally.
+Retro-Go save states work (pause menu, power-off and resume).
+
+**A save state only works with the `Cannonball.bin` that made it.** A state is a copy of the
+game's memory, so after updating the homebrew (or regenerating `outrun.dat`) the old states are
+refused and the game starts normally: finish your race before updating. High scores and settings
+are not affected.
 
 ## Building
 

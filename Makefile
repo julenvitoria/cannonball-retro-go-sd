@@ -95,7 +95,7 @@ CORE_LDLIBS := -lm
 # The SDK's link script with the port's own variables kept apart from the game's (save states)
 CORE_LDSCRIPT := cannonball.ld
 
-CORE_VERSION ?= 1.0.2
+CORE_VERSION ?= 1.1.0
 
 .PHONY: pack cover
 cover: $(COVER_JPG)
