@@ -118,6 +118,10 @@ guarda el firmware junto con los demás ajustes del homebrew, así que se conser
 
 Las puntuaciones se guardan en `/homebrews/cannonball/hiscores*.bin`.
 
+Los estados de Retro-Go funcionan (menú de pausa, apagado y reanudar): un estado es una copia de
+la memoria del juego, así que solo se carga en la misma versión del homebrew y con el mismo
+`outrun.dat`. Un estado de otra versión se rechaza y el juego arranca normal.
+
 ## Compilar
 
 Con el Arm GNU Toolchain 15.2.rel1 (el mismo que usa retro-go-sd):

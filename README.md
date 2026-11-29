@@ -118,6 +118,10 @@ are kept by the firmware with the homebrew's other settings, so they survive res
 
 High scores are saved in `/homebrews/cannonball/hiscores*.bin`.
 
+Retro-Go save states work (pause menu, power-off and resume): a state is a copy of the game's
+memory, so it only loads in the same version of the homebrew, with the same `outrun.dat`. A state
+from another version is refused and the game starts normally.
+
 ## Building
 
 With the Arm GNU Toolchain 15.2.rel1 (the same one retro-go-sd uses):
