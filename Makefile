@@ -92,6 +92,9 @@ CXXFLAGS += $(CB_CXX_INC) $(CB_WARN_OFF) -std=gnu++14
 
 CORE_LDLIBS := -lm
 
+# The SDK's link script with the port's own variables kept apart from the game's (save states)
+CORE_LDSCRIPT := cannonball.ld
+
 CORE_VERSION ?= 1.0.2
 
 .PHONY: pack cover
@@ -107,10 +110,9 @@ sz=Path('$(COVER_JPG)').stat().st_size; \
 assert sz <= 10*1024, f'cover too big: {sz}'"
 
 PACK_HOMEBREW := $(GNW_CORE_SDK)/tools/pack_homebrew.py
-# CannonBall has no Retro-Go save states (no load/save handlers): GWHB_FLAG_NO_SAVESTATES
-# (1 << 0, gwhb.h) tells the launcher to hide Resume / Save / Reload for it. Older firmware
-# ignores unknown flag bits.
-GWHB_FLAGS := 0x1
+# Retro-Go save states: main_cannonball.c (SaveState / LoadState). GWHB_FLAG_NO_SAVESTATES
+# (1 << 0, gwhb.h), which hides Resume / Save / Reload in the launcher, is no longer set.
+GWHB_FLAGS := 0x0
 pack: $(TARGET_BIN) $(if $(wildcard $(COVER_SRC)),$(COVER_JPG))
 	$(V)$(ECHO) [ PACK GWHB ] "$(PACKED_BIN)" version=$(CORE_VERSION)
 	$(V)python3 $(PACK_HOMEBREW) \

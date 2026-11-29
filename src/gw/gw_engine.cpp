@@ -38,7 +38,9 @@ using namespace cannonball;
 // Memory: the decoded road (257 KB) is the only large buffer that has to be in RAM (tiles and
 // sprites stay in flash). Before the engine starts, the ROM converter borrows it.
 // ------------------------------------------------------------------------------------------------
-static uint8_t g_road[0x40200] __attribute__((aligned(4)));
+// (.bss.cb_nosave: decoded once from the ROM when the engine starts and only read after
+// that, so a save state leaves these 257 KB out: cannonball.ld)
+static uint8_t g_road[0x40200] __attribute__((aligned(4), section(".bss.cb_nosave")));
 
 uint8_t* cb_engine_scratch(size_t* size) { *size = sizeof g_road; return g_road; }
 

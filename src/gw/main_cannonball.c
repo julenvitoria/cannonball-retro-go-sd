@@ -203,6 +203,226 @@ static void *screenshot(void)
 }
 
 // ------------------------------------------------------------------------------------------------
+// Save states: a copy of the game's memory
+// ------------------------------------------------------------------------------------------------
+// Cannonball keeps its state in hundreds of variables spread over the engine, the two sound
+// chips and the video hardware; there is no "save game" to build on. But all of it lives in
+// memory this program owns: the engine's .data/.bss (cannonball.ld puts the port's own
+// variables apart) and what it allocated, which never moves and is never freed (operator new
+// is a bump allocator: DTCM first, then RAM_EMU). The firmware asks for a state between two
+// frames, when nothing is half done. So a state is those four spans, as they are.
+//
+// Such a copy holds addresses: of code and of the ROM data in external flash. It is only
+// valid for this exact program, with outrun.dat at the same place in flash, and with memory
+// laid out the same way. The header records all of that and a state that does not match is
+// refused, with the game left as it was. Nothing of the firmware's is saved or restored, and
+// its allocators are only ever asked for more memory, never rewound.
+extern uint8_t __CB_SAVE_DATA_START__[], __CB_SAVE_DATA_END__[];
+extern uint8_t __CB_SAVE_BSS_START__[], __CB_SAVE_BSS_END__[];
+extern uint8_t __RAM_EMU_START__[], __RAM_EMU_END__[], __CORE_INIT_ARRAY_END__[];
+
+#define CB_STATE_MAGIC   0x54534243u     /* "CBST" */
+#define CB_STATE_VERSION 1u
+
+typedef struct {
+    uint32_t magic, version;
+    uint32_t build_id;                   /* hash of this program's code and constants */
+    uint32_t dat;                        /* where outrun.dat is mapped */
+    uint32_t ram_base, ram_init_top;     /* RAM_EMU bump: its start, its top once the engine is up */
+    uint32_t dtc_base, dtc_init_top;     /* DTCM bump: the same */
+    uint32_t ram_top, dtc_top;           /* their tops when the state was saved */
+    uint32_t data_len, bss_len;
+    uint32_t checksum;                   /* of everything after the header */
+} cb_state_header_t;
+
+static struct {
+    bool     ok;                         /* false: this session cannot save or load states */
+    uint32_t build_id, dat;
+    uint32_t ram_base, ram_init_top;
+    uint32_t dtc_base, dtc_free0, dtc_init_top;
+} g_st;
+static uint8_t g_st_io[8192];            /* every read and write goes through here (the SD
+                                            driver is not handed DTCM or engine memory) */
+
+static uint32_t st_hash(uint32_t h, const uint8_t *p, uint32_t n)       /* FNV-1a */
+{
+    while (n--)
+        h = (h ^ *p++) * 16777619u;
+    return h;
+}
+static uint32_t st_ram_top(void) { return (uint32_t)(uintptr_t)__RAM_EMU_END__ - (uint32_t)ram_get_free_size(); }
+static uint32_t st_dtc_top(void) { return g_st.dtc_base + 4u + (g_st.dtc_free0 - (uint32_t)dtc_get_free_size()); }
+
+// Before the engine allocates anything: where the two bump pools start in this session.
+static void st_begin(void)
+{
+    g_st.ram_base = st_ram_top();
+    uint8_t *mark = (uint8_t *)dtc_malloc(4);
+    g_st.dtc_base = (uint32_t)(uintptr_t)mark;
+    g_st.dtc_free0 = (uint32_t)dtc_get_free_size();
+    g_st.ok = mark != NULL;
+}
+
+// Once the engine is up. ahb_before: the firmware heap's free size before cb_engine_init().
+static void st_engine_ready(const uint8_t *dat, size_t ahb_before)
+{
+    g_st.dat = (uint32_t)(uintptr_t)dat;
+    g_st.ram_init_top = st_ram_top();
+    g_st.dtc_init_top = st_dtc_top();
+    uint32_t h = 2166136261u;
+    for (const uint8_t *p = __RAM_EMU_START__; p < __CORE_INIT_ARRAY_END__; p += 4096) {
+        uint32_t n = (uint32_t)(__CORE_INIT_ARRAY_END__ - p);
+        h = st_hash(h, p, n > 4096 ? 4096 : n);
+        wdog_refresh();
+    }
+    g_st.build_id = h;
+    // If both pools were full the allocator would have gone to the firmware's heap, which a
+    // state does not cover: no states then. (A buffer that did not fit is a big one; the
+    // firmware's own use of its heap while files are read moves this by far less.)
+    if (ahb_get_free_size() + 4096u < ahb_before) {
+        printf("Cannonball: engine memory in the firmware heap, save states off\n");
+        g_st.ok = false;
+    }
+}
+
+static void st_header(cb_state_header_t *h)
+{
+    memset(h, 0, sizeof *h);
+    h->magic = CB_STATE_MAGIC;            h->version = CB_STATE_VERSION;
+    h->build_id = g_st.build_id;          h->dat = g_st.dat;
+    h->ram_base = g_st.ram_base;          h->ram_init_top = g_st.ram_init_top;
+    h->dtc_base = g_st.dtc_base;          h->dtc_init_top = g_st.dtc_init_top;
+    h->ram_top = st_ram_top();            h->dtc_top = st_dtc_top();
+    h->data_len = (uint32_t)(__CB_SAVE_DATA_END__ - __CB_SAVE_DATA_START__);
+    h->bss_len = (uint32_t)(__CB_SAVE_BSS_END__ - __CB_SAVE_BSS_START__);
+}
+
+// The spans of a state, in file order
+static int st_spans(const cb_state_header_t *h, uint8_t *at[4], uint32_t len[4])
+{
+    at[0] = __CB_SAVE_DATA_START__;                  len[0] = h->data_len;
+    at[1] = __CB_SAVE_BSS_START__;                   len[1] = h->bss_len;
+    at[2] = (uint8_t *)(uintptr_t)h->ram_base;       len[2] = h->ram_top - h->ram_base;
+    at[3] = (uint8_t *)(uintptr_t)(h->dtc_base + 4); len[3] = h->dtc_top - (h->dtc_base + 4);
+    return 4;
+}
+
+static bool SaveState(const char *path)
+{
+    if (!g_st.ok)
+        return false;
+    cb_state_header_t h;
+    st_header(&h);
+    // (with both pools nearly full, something allocated since start-up could have spilled
+    // over into the firmware's heap, which the state would miss)
+    if ((ram_get_free_size() < 2048 && dtc_get_free_size() < 2048)
+        || h.ram_top < h.ram_base || h.dtc_top < h.dtc_base + 4)
+        return false;
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return false;
+    uint8_t *at[4]; uint32_t len[4];
+    int spans = st_spans(&h, at, len);
+    uint32_t sum = 2166136261u;
+    bool ok = fwrite(&h, 1, sizeof h, f) == sizeof h;
+    for (int i = 0; ok && i < spans; i++) {
+        for (uint32_t done = 0; ok && done < len[i]; ) {
+            uint32_t n = len[i] - done;
+            if (n > sizeof g_st_io) n = sizeof g_st_io;
+            memcpy(g_st_io, at[i] + done, n);
+            sum = st_hash(sum, g_st_io, n);
+            ok = fwrite(g_st_io, 1, n, f) == n;
+            done += n;
+            wdog_refresh();
+        }
+    }
+    if (ok) {                                         // the header again, with the checksum
+        h.checksum = sum;
+        ok = fseek(f, 0, SEEK_SET) == 0 && fwrite(&h, 1, sizeof h, f) == sizeof h;
+    }
+    ok = (fclose(f) == 0) && ok;
+    printf("Cannonball: state %s, %u bytes%s\n", path,
+           (unsigned)(sizeof h + len[0] + len[1] + len[2] + len[3]), ok ? "" : " (FAILED)");
+    return ok;
+}
+
+static bool LoadState(const char *path)
+{
+    if (!g_st.ok)
+        return false;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return false;
+    cb_state_header_t h, now;
+    st_header(&now);
+    bool ok = fread(&h, 1, sizeof h, f) == sizeof h
+        && h.magic == CB_STATE_MAGIC && h.version == CB_STATE_VERSION
+        && h.build_id == now.build_id                 // this exact program
+        && h.dat == now.dat                           // outrun.dat at the same place in flash
+        && h.ram_base == now.ram_base && h.ram_init_top == now.ram_init_top
+        && h.dtc_base == now.dtc_base && h.dtc_init_top == now.dtc_init_top
+        && h.data_len == now.data_len && h.bss_len == now.bss_len
+        && h.ram_top >= h.ram_init_top && h.ram_top <= (uint32_t)(uintptr_t)__RAM_EMU_END__
+        && h.dtc_top >= h.dtc_init_top && h.dtc_top <= now.dtc_top + (uint32_t)dtc_get_free_size();
+    uint8_t *at[4]; uint32_t len[4];
+    int spans = st_spans(&h, at, len);
+    if (ok) {
+        // First pass: the whole file is read and checked before a byte of the game changes.
+        uint32_t sum = 2166136261u, total = len[0] + len[1] + len[2] + len[3];
+        for (uint32_t done = 0; ok && done < total; ) {
+            uint32_t n = total - done;
+            if (n > sizeof g_st_io) n = sizeof g_st_io;
+            ok = fread(g_st_io, 1, n, f) == n;
+            sum = st_hash(sum, g_st_io, n);
+            done += n;
+            wdog_refresh();
+        }
+        ok = ok && sum == h.checksum && fseek(f, (long)sizeof h, SEEK_SET) == 0;
+    }
+    if (ok) {
+        // The state may reach further up the pools than this session has (something allocated
+        // after start-up, before it was saved): ask for that much more. Never the other way:
+        // memory this session allocated beyond the state's top is simply no longer referred to.
+        if (h.ram_top > now.ram_top) {
+            void *p = ram_malloc(h.ram_top - now.ram_top);
+            ok = p && (uint32_t)(uintptr_t)p == now.ram_top;
+        }
+        if (ok && h.dtc_top > now.dtc_top) {
+            void *p = dtc_malloc(h.dtc_top - now.dtc_top);
+            ok = p && (uint32_t)(uintptr_t)p == now.dtc_top;
+        }
+    }
+    if (!ok) {
+        fclose(f);
+        printf("Cannonball: state %s not loaded (other version, other memory layout, or damaged)\n", path);
+        return false;
+    }
+    // Second pass: into place. From here on a read error leaves the game half restored, so
+    // it cannot go on: back to Retro-Go.
+    for (int i = 0; ok && i < spans; i++) {
+        for (uint32_t done = 0; ok && done < len[i]; ) {
+            uint32_t n = len[i] - done;
+            if (n > sizeof g_st_io) n = sizeof g_st_io;
+            ok = fread(g_st_io, 1, n, f) == n;
+            if (ok)
+                memcpy(at[i] + done, g_st_io, n);
+            done += n;
+            wdog_refresh();
+        }
+    }
+    fclose(f);
+    if (!ok) {
+        printf("Cannonball: state %s: read error while restoring\n", path);
+        odroid_system_switch_app(0);
+        return false;
+    }
+    // What belongs to the session, not to the state
+    cb_engine_set_lang(gw_firmware_abi()->i18n_lang_code());
+    memset(g_mix, 0, sizeof g_mix);
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------
 // Frame
 // ------------------------------------------------------------------------------------------------
 static uint32_t read_buttons(const odroid_gamepad_state_t *j)
@@ -243,18 +463,20 @@ static void submit_audio(void)
 
 void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
 {
-    (void)load_state;
-    (void)save_slot;
-
     // The launcher seeds ram_start past code+bss; keep the bump allocator past our BSS.
     ram_start = (uint32_t)(uintptr_t)&__CORE_BSS_END__;
 
     odroid_system_init(APPID_HOMEBREW, CB_SAMPLE_RATE);
-    odroid_system_emu_init(NULL, NULL, &screenshot, NULL, NULL, NULL, NULL);
+    odroid_system_emu_init(&LoadState, &SaveState, &screenshot, NULL, NULL, NULL, NULL);
     lcd_clear_buffers();
+    st_begin();
 
     const uint8_t *dat = prepare_data();
-    if (!dat || !cb_engine_init(dat))
+    size_t ahb_before = ahb_get_free_size();
+    bool up = dat && cb_engine_init(dat);
+    if (up)
+        st_engine_ready(dat, ahb_before);
+    if (!up)
     {
         if (dat)
             show_error("Cannonball could not start", "(not enough memory?)", NULL);
@@ -283,6 +505,8 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
 
     lcd_clear_buffers();
     memset(g_mix, 0, sizeof g_mix);
+    if (load_state)
+        odroid_system_emu_load_state(save_slot);    // "Resume": LoadState() above
     lcd_wait_for_vblank();
     audio_start_playing(CB_SAMPLES);
 
