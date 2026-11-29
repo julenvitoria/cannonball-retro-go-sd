@@ -222,7 +222,7 @@ extern uint8_t __CB_SAVE_BSS_START__[], __CB_SAVE_BSS_END__[];
 extern uint8_t __RAM_EMU_START__[], __RAM_EMU_END__[], __CORE_INIT_ARRAY_END__[];
 
 #define CB_STATE_MAGIC   0x54534243u     /* "CBST" */
-#define CB_STATE_VERSION 1u
+#define CB_STATE_VERSION 2u
 
 typedef struct {
     uint32_t magic, version;
@@ -259,7 +259,10 @@ static uint32_t st_ram_top(void) { return (uint32_t)(uintptr_t)__RAM_EMU_END__ -
 static uint32_t st_dtc_top(void) { return g_st.dtc_base + 4u + (g_st.dtc_free0 - (uint32_t)dtc_get_free_size()); }
 
 // Before the engine allocates anything: where the two bump pools start in this session.
-static void st_begin(void)
+// That is before the C++ global constructors, which already allocate (Video's renderer with the
+// colour table, the sprite and tile layers, Outrun's outputs): a state that began after them
+// left all of that out. Priority 101 puts this ahead of every other constructor.
+__attribute__((constructor(101))) static void st_begin(void)
 {
     g_st.ram_base = st_ram_top();
     uint8_t *mark = (uint8_t *)dtc_malloc(4);
@@ -476,7 +479,6 @@ void app_main(uint8_t load_state, uint8_t start_paused, int8_t save_slot)
     odroid_system_init(APPID_HOMEBREW, CB_SAMPLE_RATE);
     odroid_system_emu_init(&LoadState, &SaveState, &screenshot, NULL, NULL, NULL, NULL);
     lcd_clear_buffers();
-    st_begin();
 
     const uint8_t *dat = prepare_data();
     size_t ahb_before = ahb_get_free_size();
