@@ -241,8 +241,13 @@ static struct {
     uint32_t ram_base, ram_init_top;
     uint32_t dtc_base, dtc_free0, dtc_init_top;
 } g_st;
-static uint8_t g_st_io[8192];            /* every read and write goes through here (the SD
-                                            driver is not handed DTCM or engine memory) */
+/* Every read and write goes through a small buffer of the port's (the SD driver is not handed
+ * DTCM or engine memory). It is the audio mix buffer, idle while the firmware's menu is up and
+ * cleared afterwards: RAM_EMU has only a few KB to spare once the engine is up, and a buffer
+ * of its own was enough to leave the 143 KB frame buffer without room. */
+#define g_st_io      ((uint8_t *)g_mix)
+#define ST_IO_SIZE   1024u
+_Static_assert(sizeof(g_mix) >= ST_IO_SIZE, "g_mix too small to be the state I/O buffer");
 
 static uint32_t st_hash(uint32_t h, const uint8_t *p, uint32_t n)       /* FNV-1a */
 {
@@ -328,7 +333,7 @@ static bool SaveState(const char *path)
     for (int i = 0; ok && i < spans; i++) {
         for (uint32_t done = 0; ok && done < len[i]; ) {
             uint32_t n = len[i] - done;
-            if (n > sizeof g_st_io) n = sizeof g_st_io;
+            if (n > ST_IO_SIZE) n = ST_IO_SIZE;
             memcpy(g_st_io, at[i] + done, n);
             sum = st_hash(sum, g_st_io, n);
             ok = fwrite(g_st_io, 1, n, f) == n;
@@ -341,6 +346,7 @@ static bool SaveState(const char *path)
         ok = fseek(f, 0, SEEK_SET) == 0 && fwrite(&h, 1, sizeof h, f) == sizeof h;
     }
     ok = (fclose(f) == 0) && ok;
+    memset(g_mix, 0, sizeof g_mix);
     printf("Cannonball: state %s, %u bytes%s\n", path,
            (unsigned)(sizeof h + len[0] + len[1] + len[2] + len[3]), ok ? "" : " (FAILED)");
     return ok;
@@ -371,7 +377,7 @@ static bool LoadState(const char *path)
         uint32_t sum = 2166136261u, total = len[0] + len[1] + len[2] + len[3];
         for (uint32_t done = 0; ok && done < total; ) {
             uint32_t n = total - done;
-            if (n > sizeof g_st_io) n = sizeof g_st_io;
+            if (n > ST_IO_SIZE) n = ST_IO_SIZE;
             ok = fread(g_st_io, 1, n, f) == n;
             sum = st_hash(sum, g_st_io, n);
             done += n;
@@ -394,6 +400,7 @@ static bool LoadState(const char *path)
     }
     if (!ok) {
         fclose(f);
+        memset(g_mix, 0, sizeof g_mix);
         printf("Cannonball: state %s not loaded (other version, other memory layout, or damaged)\n", path);
         return false;
     }
@@ -402,7 +409,7 @@ static bool LoadState(const char *path)
     for (int i = 0; ok && i < spans; i++) {
         for (uint32_t done = 0; ok && done < len[i]; ) {
             uint32_t n = len[i] - done;
-            if (n > sizeof g_st_io) n = sizeof g_st_io;
+            if (n > ST_IO_SIZE) n = ST_IO_SIZE;
             ok = fread(g_st_io, 1, n, f) == n;
             if (ok)
                 memcpy(at[i] + done, g_st_io, n);
